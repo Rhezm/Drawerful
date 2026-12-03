@@ -2,7 +2,6 @@
 
 Organizador de escritorio para Windows, hecho en Rust. Agrupa programas, carpetas y archivos en **cajones** compactos: cada cajón es un pequeño icono en el escritorio que se despliega al pasar el mouse o al hacer clic, y vuelve a guardarse cuando terminas.
 
-> **Estado:** versión temprana (0.1). Funciona, pero puede tener errores y cambiar bastante entre versiones.
 
 ## Características
 
