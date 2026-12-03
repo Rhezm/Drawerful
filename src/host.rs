@@ -17,13 +17,14 @@ use crate::canvas::{Canvas, Image, Rgba, Text};
 use crate::config::{self, Config, GroupIcon, Item, PopupStyle, SortMode, Trigger};
 use crate::icons::IconLoader;
 use crate::storage;
-use crate::surface::Surface;
+use crate::surface::{live_blur, Surface};
 use crate::tray::Tray;
 use crate::wallpaper::{Backdrop, Wallpaper};
+use crate::watch::{Change, Watcher};
 use crate::winutil::{self, *};
 
-const TILE_CLASS: PCWSTR = w!("Cuadros.Tile");
-const POPUP_CLASS: PCWSTR = w!("Cuadros.Popup");
+const TILE_CLASS: PCWSTR = w!("Drawerful.Tile");
+const POPUP_CLASS: PCWSTR = w!("Drawerful.Popup");
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 30;
 const IDLE_MS: u32 = 150;
@@ -44,6 +45,10 @@ const CMD_DELETE_GROUP: usize = 14;
 const CMD_ITEM_OPEN: usize = 20;
 const CMD_ITEM_LOCATION: usize = 21;
 const CMD_ITEM_REMOVE: usize = 22;
+const CMD_ITEM_ICON: usize = 23;
+const CMD_ITEM_ICON_RESET: usize = 24;
+const MAINT_SECS: u64 = 2;
+const SWEEP_SECS: u64 = 30;
 const CMD_SORT_BASE: usize = 30;
 const CMD_SORT_DESC: usize = 34;
 
@@ -53,10 +58,11 @@ enum Deferred {
     PopupMenu(u64, Option<usize>),
     ConfirmDelete(u64),
     ConfirmMissing(u64, usize),
+    PickItemIcon(u64, usize),
     Message(String),
 }
 
-//Estado de cada cuadro
+//Estado de cada cajón
 
 #[derive(Default)]
 struct Cell {
@@ -146,6 +152,9 @@ struct Host {
     modal: u32,
     pending: Vec<Deferred>,
     taskbar_created: u32,
+    watcher: Watcher,
+    last_maint: Instant,
+    last_sweep: Instant,
 }
 
 thread_local! {
@@ -157,7 +166,7 @@ fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> {
 }
 
 pub fn run() -> i32 {
-    let Some(_instance) = SingleInstance::acquire("Local\\Cuadros.Host") else {
+    let Some(_instance) = SingleInstance::acquire("Local\\Drawerful.Host") else {
         post_to_host(WM_APP_SETTINGS, 0);
         return 0;
     };
@@ -165,11 +174,13 @@ pub fn run() -> i32 {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
+    config::migrate_legacy();
+    winutil::migrate_autostart();
     match start() {
         Ok(()) => {}
         Err(e) => {
             log(&e);
-            error_box(&format!("Cuadros no pudo iniciar:\n{e}"));
+            error_box(&format!("Drawerful no pudo iniciar:\n{e}"));
             return 1;
         }
     }
@@ -215,7 +226,7 @@ fn start() -> Result<(), String> {
     register_class(TILE_CLASS, Some(tile_proc), false)?;
     register_class(POPUP_CLASS, Some(popup_proc), true)?;
     let hwnd = unsafe {
-        CreateWindowExW(WS_EX_TOOLWINDOW, HOST_CLASS, w!("Cuadros"), WS_POPUP, 0, 0, 0, 0, None, None, None, None)
+        CreateWindowExW(WS_EX_TOOLWINDOW, HOST_CLASS, w!("Drawerful"), WS_POPUP, 0, 0, 0, 0, None, None, None, None)
             .map_err(|e| format!("No se pudo crear la ventana principal: {e}"))?
     };
     let (cfg, warning) = match config::load() {
@@ -235,6 +246,9 @@ fn start() -> Result<(), String> {
         modal: 0,
         pending: Vec::new(),
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+        watcher: Watcher::new(hwnd),
+        last_maint: Instant::now(),
+        last_sweep: Instant::now(),
     };
     host.tray.add();
     winutil::refresh_autostart_path();
@@ -246,9 +260,11 @@ fn start() -> Result<(), String> {
     }
     host.sync_windows();
     host.update_tip();
+    host.sweep_missing();
+    host.rewatch();
     host.idle_timer();
     if first_run {
-        host.tray.balloon("Cuadros está activo", "Arrastra archivos o accesos directos sobre el cuadro. Doble clic en este icono abre la configuración.", false);
+        host.tray.balloon("Drawerful está activo", "Arrastra archivos o accesos directos sobre el cajón. Doble clic en este icono abre la configuración.", false);
     }
     if let Some(w) = warning {
         host.tray.balloon("Configuración restaurada", &w, true);
@@ -391,11 +407,11 @@ fn run_deferred(d: Deferred) {
             let Some(m) = MenuBuilder::new() else { return };
             m.item(CMD_SETTINGS, "Configuración…", false, true)
                 .default_item(CMD_SETTINGS)
-                .item(CMD_NEW_GROUP, "Nuevo cuadro", false, enabled)
+                .item(CMD_NEW_GROUP, "Nuevo cajón", false, enabled)
                 .sep()
                 .item(CMD_TOGGLE_ENABLED, "Activado", enabled, true)
                 .item(CMD_TOGGLE_AUTOSTART, "Iniciar con Windows", autostart_enabled(), true)
-                .item(CMD_TOGGLE_LOCK, "Bloquear posición de los cuadros", locked, true)
+                .item(CMD_TOGGLE_LOCK, "Bloquear posición de los cajones", locked, true)
                 .sep()
                 .item(CMD_EXIT, "Salir", false, true);
             let cmd = m.track(owner);
@@ -406,22 +422,24 @@ fn run_deferred(d: Deferred) {
             let Some(m) = MenuBuilder::new() else { return };
             m.item(CMD_TOGGLE_POPUP, if open { "Cerrar" } else { "Abrir" }, false, true)
                 .default_item(CMD_TOGGLE_POPUP)
-                .item(CMD_GROUP_SETTINGS, "Configurar este cuadro…", false, true)
+                .item(CMD_GROUP_SETTINGS, "Configurar este cajón…", false, true)
                 .sep()
-                .item(CMD_NEW_GROUP, "Nuevo cuadro", false, true)
+                .item(CMD_NEW_GROUP, "Nuevo cajón", false, true)
                 .item(CMD_TOGGLE_LOCK, "Bloquear posición", locked, true)
                 .sep()
-                .item(CMD_DELETE_GROUP, "Eliminar cuadro", false, true);
+                .item(CMD_DELETE_GROUP, "Eliminar cajón", false, true);
             let cmd = m.track(owner);
             command(cmd, Some(gid), None);
         }
         Deferred::PopupMenu(gid, item) => {
-            let Some((owner, sort, desc, stored)) = with_host(|h| {
+            let Some((owner, sort, desc, stored, custom)) = with_host(|h| {
                 let g = h.cfg.group(gid);
                 let sort = g.map(|g| g.popup.sort).unwrap_or(SortMode::Manual);
                 let desc = g.map(|g| g.popup.sort_desc).unwrap_or(false);
-                let stored = item.and_then(|i| g.and_then(|g| g.items.get(i))).map(|it| it.origin.is_some()).unwrap_or(false);
-                (h.hwnd, sort, desc, stored)
+                let it = item.and_then(|i| g.and_then(|g| g.items.get(i)));
+                let stored = it.map(|it| it.origin.is_some()).unwrap_or(false);
+                let custom = it.map(|it| it.icon.is_some()).unwrap_or(false);
+                (h.hwnd, sort, desc, stored, custom)
             }) else {
                 return;
             };
@@ -431,7 +449,10 @@ fn run_deferred(d: Deferred) {
                     .default_item(CMD_ITEM_OPEN)
                     .item(CMD_ITEM_LOCATION, "Abrir ubicación", false, true)
                     .sep()
-                    .item(CMD_ITEM_REMOVE, if stored { "Devolver a su ubicación original" } else { "Quitar del cuadro" }, false, true)
+                    .item(CMD_ITEM_ICON, "Cambiar icono…", false, true)
+                    .item(CMD_ITEM_ICON_RESET, "Restablecer icono", false, custom)
+                    .sep()
+                    .item(CMD_ITEM_REMOVE, if stored { "Devolver a su ubicación original" } else { "Quitar del cajón" }, false, true)
                     .sep();
             }
             if let Some(s) = MenuBuilder::new() {
@@ -442,20 +463,33 @@ fn run_deferred(d: Deferred) {
                 s.sep().item(CMD_SORT_DESC, "Orden descendente", desc, true);
                 m.sub("Ordenar por", s);
             }
-            m.item(CMD_GROUP_SETTINGS, "Configurar este cuadro…", false, true);
+            m.item(CMD_GROUP_SETTINGS, "Configurar este cajón…", false, true);
             let cmd = m.track(owner);
             command(cmd, Some(gid), item);
         }
         Deferred::ConfirmDelete(gid) => {
             let name = with_host(|h| h.cfg.group(gid).map(|g| g.name.clone())).flatten().unwrap_or_default();
             let moved = with_host(|h| h.cfg.group(gid).map(|g| g.items.iter().any(|i| i.origin.is_some()))).flatten().unwrap_or(false);
-            let extra = if moved { "\nLos archivos guardados en el cuadro se devolverán a su ubicación original." } else { "" };
-            if confirm_box(&format!("¿Eliminar el cuadro \"{name}\"?{extra}")) {
+            let extra = if moved { "\nLos archivos guardados en el cajón se devolverán a su ubicación original." } else { "" };
+            if confirm_box(&format!("¿Eliminar el cajón \"{name}\"?{extra}")) {
                 with_host(|h| h.delete_group(gid));
             }
         }
+        Deferred::PickItemIcon(gid, idx) => {
+            with_host(|h| h.modal += 1);
+            let picked = pick_image(None);
+            with_host(|h| h.modal = h.modal.saturating_sub(1));
+            if let Some(path) = picked {
+                match storage::import_icon(&path, &format!("{gid}-item")) {
+                    Ok(file) => {
+                        with_host(|h| h.set_item_icon(gid, idx, Some(file)));
+                    }
+                    Err(e) => warn_box(&e),
+                }
+            }
+        }
         Deferred::ConfirmMissing(gid, idx) => {
-            if confirm_box("Este elemento ya no existe en su ubicación. ¿Quitarlo del cuadro?") {
+            if confirm_box("Este elemento ya no existe en su ubicación. ¿Quitarlo del cajón?") {
                 with_host(|h| h.remove_item(gid, idx));
             }
         }
@@ -482,12 +516,127 @@ impl Host {
             log(&e);
             self.tray.balloon("No se pudo guardar", &e, true);
         }
+        self.rewatch();
+    }
+
+    fn rewatch(&mut self) {
+        let cfg = &self.cfg;
+        self.watcher.watch(cfg.groups.iter().flat_map(|g| g.items.iter().map(|i| i.path.as_str())));
+    }
+
+    fn refresh_all(&mut self) {
+        let ids: Vec<u64> = self.groups.iter().map(|g| g.id).collect();
+        for g in ids {
+            self.refresh_popup(g, true);
+        }
+    }
+
+    //Seguimiento de archivos movidos, renombrados o eliminados
+
+    fn on_shell(&mut self, change: Change) {
+        match change {
+            Change::Renamed(old, new) => {
+                let old_l = old.to_lowercase();
+                let prefix = format!("{old_l}\\");
+                let mut changed = false;
+                for g in &mut self.cfg.groups {
+                    for it in &mut g.items {
+                        let lower = it.path.to_lowercase();
+                        if lower == old_l {
+                            it.path = new.clone();
+                            changed = true;
+                        } else if lower.starts_with(&prefix) {
+                            it.path = format!("{new}{}", &it.path[old.len()..]);
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    self.icons.invalidate(&old);
+                    self.save();
+                    self.refresh_all();
+                }
+            }
+            Change::Deleted(path) => {
+                let lower = path.to_lowercase();
+                let prefix = format!("{lower}\\");
+                let removed = self.remove_where(|it| {
+                    let l = it.path.to_lowercase();
+                    (l == lower || l.starts_with(&prefix)) && !Path::new(&it.path).exists()
+                });
+                if removed {
+                    self.save();
+                    self.refresh_all();
+                }
+            }
+            Change::Updated(path) => {
+                self.icons.invalidate(&path);
+                self.refresh_all();
+            }
+            Change::IconsChanged => {
+                self.icons.clear();
+                self.refresh_all();
+            }
+            Change::DirChanged => self.sweep_missing(),
+        }
+    }
+
+    fn remove_where(&mut self, gone: impl Fn(&Item) -> bool) -> bool {
+        let mut removed = false;
+        for g in &mut self.cfg.groups {
+            g.items.retain(|it| {
+                if gone(it) {
+                    if let Some(icon) = &it.icon {
+                        let _ = std::fs::remove_file(config::icons_dir().join(icon));
+                    }
+                    removed = true;
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        removed
+    }
+
+    fn sweep_missing(&mut self) {
+        self.last_sweep = Instant::now();
+        if self.remove_where(|it| volume_present(&it.path) && !Path::new(&it.path).exists()) {
+            self.save();
+            self.refresh_all();
+        }
+    }
+
+    fn set_item_icon(&mut self, gid: u64, idx: usize, icon: Option<String>) {
+        let Some(it) = self.cfg.group_mut(gid).and_then(|g| g.items.get_mut(idx)) else { return };
+        if let Some(old) = it.icon.take() {
+            let _ = std::fs::remove_file(config::icons_dir().join(old));
+        }
+        it.icon = icon;
+        self.icons.clear_custom();
+        self.save();
+        self.refresh_popup(gid, true);
+    }
+
+    //Mantener los cajones pegados al escritorio
+
+    fn keep_on_desktop(&mut self) {
+        let owner = desktop_owner();
+        for g in &self.groups {
+            unsafe {
+                let current = GetWindow(g.tile, GW_OWNER).ok().filter(|h| !h.is_invalid());
+                if current != owner {
+                    SetWindowLongPtrW(g.tile, GWLP_HWNDPARENT, owner.map(|o| o.0 as isize).unwrap_or(0));
+                }
+                let _ = SetWindowPos(g.tile, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            }
+        }
     }
 
     fn update_tip(&self) {
         let n = self.cfg.groups.len();
         let state = if self.cfg.enabled { "activo" } else { "desactivado" };
-        self.tray.set_tip(&format!("Cuadros — {n} cuadro(s), {state}"));
+        self.tray.set_tip(&format!("Drawerful — {n} cajón(es), {state}"));
     }
 
     fn shutdown(&mut self) {
@@ -607,6 +756,16 @@ impl Host {
                     }
                 }
             }
+            CMD_ITEM_ICON => {
+                if let (Some(g), Some(i)) = (gid, item) {
+                    self.pending.push(Deferred::PickItemIcon(g, i));
+                }
+            }
+            CMD_ITEM_ICON_RESET => {
+                if let (Some(g), Some(i)) = (gid, item) {
+                    self.set_item_icon(g, i, None);
+                }
+            }
             CMD_ITEM_REMOVE => {
                 if let (Some(g), Some(i)) = (gid, item) {
                     self.remove_item(g, i);
@@ -649,7 +808,7 @@ impl Host {
                 Ok(gw) => self.groups.push(gw),
                 Err(e) => {
                     log(&e);
-                    self.tray.balloon("Error al crear un cuadro", &e, true);
+                    self.tray.balloon("Error al crear un cajón", &e, true);
                 }
             }
         }
@@ -697,6 +856,7 @@ impl Host {
         self.wall.refresh();
         self.sync_windows();
         self.update_tip();
+        self.rewatch();
     }
 
     //Mensajes de la ventana principal
@@ -717,6 +877,12 @@ impl Host {
             }
             WM_APP_SETTINGS => {
                 self.open_settings(None);
+                Some(LRESULT(0))
+            }
+            WM_APP_SHELL => {
+                if let Some(change) = crate::watch::decode(wp, lp) {
+                    self.on_shell(change);
+                }
                 Some(LRESULT(0))
             }
             WM_APP_ICON_READY => {
@@ -774,12 +940,13 @@ impl Host {
         let buttons = lbutton || unsafe { (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0 };
         let enabled = self.cfg.enabled;
         let modal = self.modal > 0;
+        let under = unsafe { GetAncestor(WindowFromPoint(p), GA_ROOT) };
         let mut to_open = None;
         let mut to_close = Vec::new();
         let mut to_fade = Vec::new();
         let mut to_cool = Vec::new();
         for g in &mut self.groups {
-            let in_tile = contains(&g.tile_rect, p);
+            let in_tile = contains(&g.tile_rect, p) && under == g.tile;
             let in_popup = g.open && contains(&inflate(&g.popup_rect, 2), p);
             let dragging_in = enabled && lbutton && in_tile && !g.open && g.tile_drag.is_none();
             if dragging_in && g.hover_since.is_none() {
@@ -846,13 +1013,20 @@ impl Host {
         if self.groups.iter().any(|g| g.hover_since.is_some()) {
             self.ensure_timer();
         }
+        if now.duration_since(self.last_maint).as_secs() >= MAINT_SECS {
+            self.last_maint = now;
+            self.keep_on_desktop();
+        }
+        if now.duration_since(self.last_sweep).as_secs() >= SWEEP_SECS {
+            self.sweep_missing();
+        }
         let needed = self.groups.iter().any(|g| g.open || g.hover_since.is_some());
         if !needed {
             self.idle_timer();
         }
     }
 
-    //Apertura y cierre del cuadro desplegable
+    //Apertura y cierre del cajón desplegable
 
     fn toggle_popup(&mut self, gid: u64) {
         if self.win(gid).map(|g| g.open).unwrap_or(false) {
@@ -871,6 +1045,7 @@ impl Host {
             self.close_popup(o);
         }
         self.wall.refresh();
+        self.sweep_missing();
         let animations = self.cfg.animations;
         let Some(idx) = self.win_index(gid) else { return };
         {
@@ -1003,15 +1178,15 @@ impl Host {
     fn paint_popup_bg(&mut self, idx: usize) {
         let gid = self.groups[idx].id;
         let Some(group) = self.cfg.group(gid).cloned() else { return };
-        let st = &group.popup;
-        let rect = self.groups[idx].popup_rect;
-        let bd = self.backdrop_for(&rect, st);
         let g = &mut self.groups[idx];
+        let mut st = group.popup.clone();
+        st.corner_radius = live_blur(g.popup, st.blur > 0, st.corner_radius);
+        let st = &st;
         let l = &g.layout;
         g.bg.resize(l.w, l.h);
         g.bg.clear(0);
         let s = l.scale;
-        draw_panel(&mut g.bg, 0.0, 0.0, l.w as f32, l.h as f32, st, s, (rect.left, rect.top), bd.as_ref());
+        draw_panel(&mut g.bg, 0.0, 0.0, l.w as f32, l.h as f32, st, s, (0, 0), None);
         if st.show_title {
             let color = Rgba::from_u8(st.text_color);
             let ty = ((l.title_h - self.text.line_height(l.font * 1.05)) * 0.5 + 3.0 * s).max(0.0);
@@ -1033,9 +1208,20 @@ impl Host {
         let Some(group) = self.cfg.group(gid) else { return };
         let st = group.popup.clone();
         let manual = st.sort == SortMode::Manual;
-        let paths: Vec<String> = self.groups[idx].layout.cells.iter().map(|c| group.items.get(c.item).map(|i| i.path.clone()).unwrap_or_default()).collect();
+        let sources: Vec<(String, Option<String>)> = self.groups[idx]
+            .layout
+            .cells
+            .iter()
+            .map(|c| group.items.get(c.item).map(|i| (i.path.clone(), i.icon.clone())).unwrap_or_default())
+            .collect();
         let icon_px = self.groups[idx].layout.icon;
-        let icons: Vec<Option<Rc<Image>>> = paths.iter().map(|p| self.icons.get(p, icon_px)).collect();
+        let icons: Vec<Option<Rc<Image>>> = sources
+            .iter()
+            .map(|(p, custom)| match custom {
+                Some(f) => self.icons.custom(f).or_else(|| self.icons.get(p, icon_px)),
+                None => self.icons.get(p, icon_px),
+            })
+            .collect();
         let empty_text = "Arrastra aquí archivos, carpetas o accesos directos";
         let g = &mut self.groups[idx];
         let l = &g.layout;
@@ -1257,7 +1443,7 @@ impl Host {
         }
     }
 
-    //Mensajes del cuadro desplegado
+    //Mensajes del cajón desplegado
 
     fn on_popup(&mut self, gid: u64, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         let idx = self.win_index(gid)?;
@@ -1582,14 +1768,14 @@ fn desktop_owner() -> Option<HWND> {
 fn create_group_windows(gid: u64, owner: Option<HWND>) -> Result<GroupWin, String> {
     unsafe {
         let ex_tile = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_ACCEPTFILES;
-        let tile = CreateWindowExW(ex_tile, TILE_CLASS, w!("Cuadro"), WS_POPUP, 0, 0, 1, 1, owner, None, None, None)
-            .map_err(|e| format!("No se pudo crear el icono del cuadro: {e}"))?;
+        let tile = CreateWindowExW(ex_tile, TILE_CLASS, w!("Cajón"), WS_POPUP, 0, 0, 1, 1, owner, None, None, None)
+            .map_err(|e| format!("No se pudo crear el icono del cajón: {e}"))?;
         let ex_popup = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_ACCEPTFILES;
-        let popup = match CreateWindowExW(ex_popup, POPUP_CLASS, w!("Cuadro abierto"), WS_POPUP, 0, 0, 1, 1, None, None, None, None) {
+        let popup = match CreateWindowExW(ex_popup, POPUP_CLASS, w!("Cajón abierto"), WS_POPUP, 0, 0, 1, 1, None, None, None, None) {
             Ok(p) => p,
             Err(e) => {
                 let _ = DestroyWindow(tile);
-                return Err(format!("No se pudo crear el cuadro desplegable: {e}"));
+                return Err(format!("No se pudo crear el cajón desplegable: {e}"));
             }
         };
         for h in [tile, popup] {
@@ -1621,4 +1807,11 @@ fn create_group_windows(gid: u64, owner: Option<HWND>) -> Result<GroupWin, Strin
             item_drag: None,
         })
     }
+}
+
+fn volume_present(path: &str) -> bool {
+    if path.starts_with("\\\\") {
+        return false;
+    }
+    Path::new(path).ancestors().last().filter(|r| !r.as_os_str().is_empty()).map(|r| r.exists()).unwrap_or(false)
 }

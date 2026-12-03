@@ -112,6 +112,9 @@ pub fn remove_item(cfg: &mut Config, gid: u64, index: usize) -> Result<(), Strin
     let group = cfg.group_mut(gid).ok_or("Grupo no encontrado")?;
     let item = group.items.get(index).ok_or("Elemento no encontrado")?;
     restore(item)?;
+    if let Some(icon) = &item.icon {
+        let _ = std::fs::remove_file(crate::config::icons_dir().join(icon));
+    }
     group.items.remove(index);
     Ok(())
 }
@@ -127,7 +130,7 @@ pub fn delete_group(cfg: &mut Config, gid: u64) -> Result<(), String> {
         }
     });
     if !errors.is_empty() {
-        return Err(format!("El cuadro no se eliminó porque algunos archivos no se pudieron devolver:\n{}", errors.join("\n")));
+        return Err(format!("El cajón no se eliminó porque algunos archivos no se pudieron devolver:\n{}", errors.join("\n")));
     }
     if let Some(GroupIcon::Image(f)) = cfg.group(gid).map(|g| g.icon.clone()) {
         let _ = std::fs::remove_file(crate::config::icons_dir().join(f));
@@ -139,7 +142,7 @@ pub fn delete_group(cfg: &mut Config, gid: u64) -> Result<(), String> {
 
 //Icono personalizado: se reduce y se guarda en caché como PNG
 
-pub fn import_icon(src: &Path, gid: u64) -> Result<String, String> {
+pub fn import_icon(src: &Path, tag: &str) -> Result<String, String> {
     let img = image::ImageReader::open(src)
         .map_err(|e| format!("No se pudo abrir la imagen: {e}"))?
         .with_guessed_format()
@@ -149,7 +152,7 @@ pub fn import_icon(src: &Path, gid: u64) -> Result<String, String> {
     let small = img.resize(128, 128, image::imageops::FilterType::Lanczos3).to_rgba8();
     let dir = crate::config::icons_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let name = format!("{gid}-{}.png", crate::config::now_secs());
+    let name = format!("{tag}-{}.png", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0));
     small.save(dir.join(&name)).map_err(|e| format!("No se pudo guardar el icono: {e}"))?;
     Ok(name)
 }

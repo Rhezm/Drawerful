@@ -1,8 +1,8 @@
 [package]
-name = "cuadros"
-version = "0.1.0"
+name = "drawerful"
+version = "0.1.1"
 edition = "2021"
-description = "Cuadros agrupadores para el escritorio de Windows"
+description = "Organizador de escritorio para Windows: cajones desplegables para tus programas y archivos"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -17,6 +17,7 @@ default-features = false
 features = [
     "std",
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",

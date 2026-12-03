@@ -11,6 +11,7 @@ mod storage;
 mod surface;
 mod tray;
 mod wallpaper;
+mod watch;
 mod winutil;
 
 fn main() {

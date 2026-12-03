@@ -39,7 +39,7 @@ impl Tray {
         d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         d.uCallbackMessage = WM_APP_TRAY;
         d.hIcon = self.icon;
-        fill(&mut d.szTip, "Cuadros");
+        fill(&mut d.szTip, "Drawerful");
         self.added = unsafe { Shell_NotifyIconW(NIM_ADD, &d).as_bool() };
         if !self.added {
             crate::winutil::log("No se pudo agregar el icono a la bandeja");

@@ -12,7 +12,7 @@ use crate::presets::PRESETS;
 use crate::storage;
 use crate::winutil::*;
 
-const TITLE: &str = "Cuadros — Configuración";
+const TITLE: &str = "Drawerful — Configuración";
 const ACCENT: Color32 = Color32::from_rgb(96, 165, 250);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -35,7 +35,7 @@ struct App {
 }
 
 pub fn run(group: Option<u64>) -> i32 {
-    let Some(_instance) = SingleInstance::acquire("Local\\Cuadros.Settings") else {
+    let Some(_instance) = SingleInstance::acquire("Local\\Drawerful.Settings") else {
         unsafe {
             if let Ok(h) = FindWindowW(PCWSTR::null(), &hs(TITLE)) {
                 let _ = ShowWindow(h, SW_RESTORE);
@@ -251,7 +251,7 @@ impl App {
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(8.0);
-        ui.label(RichText::new("Cuadros").size(20.0).strong());
+        ui.label(RichText::new("Drawerful").size(20.0).strong());
         ui.weak("Organiza tu escritorio");
         ui.add_space(12.0);
         if ui.selectable_label(self.page == Page::General, "⚙  General").clicked() {
@@ -259,7 +259,7 @@ impl App {
         }
         ui.add_space(6.0);
         ui.separator();
-        ui.weak("Tus cuadros");
+        ui.weak("Tus cajones");
         let mut pick = None;
         egui::ScrollArea::vertical().max_height(ui.available_height() - 50.0).show(ui, |ui| {
             for g in &self.cfg.groups {
@@ -280,7 +280,7 @@ impl App {
             self.page = Page::Group(id);
         }
         ui.add_space(6.0);
-        if ui.add_sized([ui.available_width(), 30.0], egui::Button::new("＋  Nuevo cuadro")).clicked() {
+        if ui.add_sized([ui.available_width(), 30.0], egui::Button::new("＋  Nuevo cajón")).clicked() {
             let (wa, _) = work_area_at(windows::Win32::Foundation::POINT { x: 0, y: 0 });
             let k = self.cfg.groups.len() as i32;
             let id = self.cfg.new_group(wa.left + 40 + k * 24, wa.top + 40 + k * 24);
@@ -292,9 +292,9 @@ impl App {
     fn general(&mut self, ui: &mut egui::Ui) {
         let c = &mut self.cfg;
         section(ui, "Comportamiento", |ui| {
-            ui.checkbox(&mut c.enabled, "Aplicación activada (muestra los cuadros en el escritorio)");
+            ui.checkbox(&mut c.enabled, "Aplicación activada (muestra los cajones en el escritorio)");
             ui.horizontal(|ui| {
-                ui.add_sized([150.0, 20.0], egui::Label::new("Abrir el cuadro al"));
+                ui.add_sized([150.0, 20.0], egui::Label::new("Abrir el cajón al"));
                 ui.radio_value(&mut c.trigger, Trigger::Hover, "Pasar el mouse");
                 ui.radio_value(&mut c.trigger, Trigger::Click, "Hacer clic");
             });
@@ -314,11 +314,11 @@ impl App {
                 ui.radio_value(&mut c.single_click_open, false, "Doble clic");
             });
             ui.checkbox(&mut c.animations, "Animación de apertura");
-            ui.checkbox(&mut c.locked, "Bloquear la posición de los cuadros");
+            ui.checkbox(&mut c.locked, "Bloquear la posición de los cajones");
         });
         section(ui, "Archivos agregados", |ui| {
             ui.radio_value(&mut c.storage, StorageMode::Reference, "Guardar solo una referencia (el original queda donde está)");
-            ui.radio_value(&mut c.storage, StorageMode::Move, "Mover el archivo dentro del cuadro (limpia el escritorio)");
+            ui.radio_value(&mut c.storage, StorageMode::Move, "Mover el archivo dentro del cajón (limpia el escritorio)");
             ui.weak(format!("Los archivos movidos se guardan en {}", config::data_dir().join("store").display()));
             ui.weak("Al quitar un elemento movido, vuelve a su ubicación original.");
         });
@@ -365,7 +365,7 @@ impl App {
         };
         let g = &mut self.cfg.groups[gi];
 
-        section(ui, "Cuadro", |ui| {
+        section(ui, "Cajón", |ui| {
             ui.horizontal(|ui| {
                 ui.add_sized([150.0, 20.0], egui::Label::new("Nombre"));
                 ui.add(egui::TextEdit::singleline(&mut g.name).desired_width(260.0));
@@ -399,7 +399,7 @@ impl App {
             });
         });
 
-        section(ui, "Cuadro desplegado", |ui| {
+        section(ui, "Cajón abierto", |ui| {
             let p = &mut g.popup;
             auto_slider(ui, "Ancho", &mut p.width, 120..=1800, 480, " px");
             auto_slider(ui, "Alto", &mut p.height, 80..=1400, 320, " px");
@@ -458,8 +458,13 @@ impl App {
                 ui.add_sized([150.0, 20.0], egui::Label::new("Desenfoque del fondo"));
                 ui.add(egui::Slider::new(&mut p.blur, 0..=40).suffix(" px"));
                 if p.blur == 0 {
-                    ui.weak("(transparente real)");
+                    ui.weak("(sin desenfoque)");
                 }
+            })
+            .response
+            .on_hover_text("La intensidad se aplica al icono del cajón. En el cajón abierto Windows desenfoca en vivo lo que haya detrás, con intensidad fija.");
+            ui.horizontal(|ui| {
+                ui.weak("Con desenfoque, el cajón abierto admite esquinas de hasta 8 px.");
             });
             color_row(ui, "Color del borde", &mut p.outline);
             ui.horizontal(|ui| {
@@ -489,7 +494,7 @@ impl App {
         let count = g.items.len();
         section(ui, &format!("Elementos ({count})"), |ui| {
             if g.items.is_empty() {
-                ui.weak("Arrastra archivos, carpetas o accesos directos sobre el cuadro en el escritorio, esté abierto o cerrado.");
+                ui.weak("Arrastra archivos, carpetas o accesos directos sobre el cajón en el escritorio, esté abierto o cerrado.");
             }
             for (i, it) in g.items.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -510,7 +515,7 @@ impl App {
                         ui.label(RichText::new("movido").small().color(ACCENT)).on_hover_text(format!("Original: {}", it.origin.as_deref().unwrap_or("")));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let tip = if it.origin.is_some() { "Devolver a su ubicación original" } else { "Quitar del cuadro" };
+                        let tip = if it.origin.is_some() { "Devolver a su ubicación original" } else { "Quitar del cajón" };
                         if ui.small_button("✕").on_hover_text(tip).clicked() {
                             remove_item = Some(i);
                         }
@@ -524,7 +529,7 @@ impl App {
         });
 
         ui.horizontal(|ui| {
-            let btn = egui::Button::new(RichText::new("Eliminar este cuadro").color(Color32::from_rgb(250, 140, 140)));
+            let btn = egui::Button::new(RichText::new("Eliminar este cajón").color(Color32::from_rgb(250, 140, 140)));
             if ui.add(btn).clicked() {
                 delete = true;
             }
@@ -535,7 +540,7 @@ impl App {
         }
         if pick_image {
             if let Some(path) = pick_image_dialog() {
-                match storage::import_icon(&path, gid) {
+                match storage::import_icon(&path, &gid.to_string()) {
                     Ok(file) => {
                         if let GroupIcon::Image(old) = &self.cfg.groups[gi].icon {
                             let _ = std::fs::remove_file(config::icons_dir().join(old));
@@ -554,7 +559,7 @@ impl App {
         }
         if delete {
             let name = self.cfg.groups[gi].name.clone();
-            if confirm_box(&format!("¿Eliminar el cuadro \"{name}\"? Los archivos movidos volverán a su ubicación original.")) {
+            if confirm_box(&format!("¿Eliminar el cajón \"{name}\"? Los archivos movidos volverán a su ubicación original.")) {
                 match storage::delete_group(&mut self.cfg, gid) {
                     Ok(()) => {
                         self.page = self.cfg.groups.first().map(|g| Page::Group(g.id)).unwrap_or(Page::General);

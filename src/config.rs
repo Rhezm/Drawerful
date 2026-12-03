@@ -88,6 +88,7 @@ pub struct Item {
     pub path: String,
     pub origin: Option<String>,
     pub added: u64,
+    pub icon: Option<String>,
 }
 
 //Valores por defecto
@@ -194,7 +195,7 @@ impl Config {
 
 impl Item {
     pub fn new(path: String, origin: Option<String>) -> Self {
-        Self { path, origin, added: now_secs() }
+        Self { path, origin, added: now_secs(), icon: None }
     }
 
     pub fn display_name(&self) -> String {
@@ -237,7 +238,27 @@ pub fn now_secs() -> u64 {
 
 pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join("Cuadros")
+    base.join("Drawerful")
+}
+
+pub fn migrate_legacy() {
+    let Some(base) = std::env::var_os("APPDATA").map(PathBuf::from) else { return };
+    let old = base.join("Cuadros");
+    let new = data_dir();
+    if new.exists() || !old.exists() || std::fs::rename(&old, &new).is_err() {
+        return;
+    }
+    let Ok(mut cfg) = load() else { return };
+    let old_s = old.to_string_lossy().to_lowercase();
+    let new_s = new.to_string_lossy().into_owned();
+    for g in &mut cfg.groups {
+        for it in &mut g.items {
+            if it.path.to_lowercase().starts_with(&old_s) {
+                it.path = format!("{new_s}{}", &it.path[old_s.len()..]);
+            }
+        }
+    }
+    let _ = save(&cfg);
 }
 
 pub fn config_path() -> PathBuf {

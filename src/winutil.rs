@@ -15,14 +15,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::Win32::Graphics::Gdi::LOGFONTW;
 
-pub const HOST_CLASS: PCWSTR = w!("Cuadros.Host");
+pub const HOST_CLASS: PCWSTR = w!("Drawerful.Host");
 pub const WM_APP_RELOAD: u32 = 0x8000 + 1;
 pub const WM_APP_SETTINGS: u32 = 0x8000 + 2;
 pub const WM_APP_ICON_READY: u32 = 0x8000 + 3;
 pub const WM_APP_TRAY: u32 = 0x8000 + 4;
+pub const WM_APP_SHELL: u32 = 0x8000 + 5;
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const RUN_VALUE: PCWSTR = w!("Cuadros");
+const RUN_VALUE: PCWSTR = w!("Drawerful");
 
 //Cadenas
 
@@ -51,27 +52,27 @@ pub fn hiword(v: isize) -> i32 {
 
 pub fn error_box(text: &str) {
     unsafe {
-        MessageBoxW(None, &hs(text), w!("Cuadros"), MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
+        MessageBoxW(None, &hs(text), w!("Drawerful"), MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
     }
 }
 
 pub fn warn_box(text: &str) {
     unsafe {
-        MessageBoxW(None, &hs(text), w!("Cuadros"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
+        MessageBoxW(None, &hs(text), w!("Drawerful"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
     }
 }
 
 pub fn confirm_box(text: &str) -> bool {
-    unsafe { MessageBoxW(None, &hs(text), w!("Cuadros"), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST) == IDYES }
+    unsafe { MessageBoxW(None, &hs(text), w!("Drawerful"), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST) == IDYES }
 }
 
 pub fn log(msg: &str) {
     use std::io::Write;
     let dir = crate::config::data_dir();
     let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("cuadros.log");
+    let path = dir.join("drawerful.log");
     if std::fs::metadata(&path).map(|m| m.len() > 512 * 1024).unwrap_or(false) {
-        let _ = std::fs::rename(&path, dir.join("cuadros.old.log"));
+        let _ = std::fs::rename(&path, dir.join("drawerful.old.log"));
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(f, "[{}] {msg}", crate::config::now_secs());
@@ -161,6 +162,16 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     Ok(())
 }
 
+pub fn migrate_autostart() {
+    let legacy = w!("Cuadros");
+    if read_reg_string(RUN_KEY, legacy).is_some() {
+        unsafe {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, legacy);
+        }
+        let _ = set_autostart(true);
+    }
+}
+
 pub fn refresh_autostart_path() {
     if let (Some(current), Some(expected)) = (read_reg_string(RUN_KEY, RUN_VALUE), exe_command()) {
         if !current.eq_ignore_ascii_case(&expected) {
@@ -243,7 +254,7 @@ pub fn pick_image(owner: Option<HWND>) -> Option<PathBuf> {
         let spec = wide("*.png;*.jpg;*.jpeg;*.ico;*.webp;*.bmp");
         let filters = [COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: PCWSTR(spec.as_ptr()) }];
         let _ = dlg.SetFileTypes(&filters);
-        let _ = dlg.SetTitle(w!("Elegir icono del cuadro"));
+        let _ = dlg.SetTitle(w!("Elegir icono del cajón"));
         dlg.Show(owner).ok()?;
         let item = dlg.GetResult().ok()?;
         let p: PWSTR = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;

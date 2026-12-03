@@ -3,9 +3,73 @@ use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
     BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
 };
+use windows::core::{s, w};
+use windows::Win32::Foundation::TRUE;
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
+};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
 
 use crate::canvas::Canvas;
+
+//Desenfoque en vivo de lo que hay detrás de la ventana (lo calcula Windows)
+
+#[repr(C)]
+struct AccentPolicy {
+    state: u32,
+    flags: u32,
+    color: u32,
+    animation: u32,
+}
+
+#[repr(C)]
+struct CompositionData {
+    attribute: u32,
+    data: *mut core::ffi::c_void,
+    size: usize,
+}
+
+const WCA_ACCENT_POLICY: u32 = 19;
+const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
+const DWM_COLOR_NONE: u32 = 0xFFFF_FFFE;
+
+fn set_accent(hwnd: HWND, on: bool) -> bool {
+    type SetAttr = unsafe extern "system" fn(HWND, *mut CompositionData) -> windows::core::BOOL;
+    unsafe {
+        let Ok(user32) = GetModuleHandleW(w!("user32.dll")) else { return false };
+        let Some(f) = GetProcAddress(user32, s!("SetWindowCompositionAttribute")) else { return false };
+        let f: SetAttr = std::mem::transmute(f);
+        let mut policy = AccentPolicy { state: if on { ACCENT_ENABLE_BLURBEHIND } else { 0 }, flags: 0, color: 0, animation: 0 };
+        let mut data = CompositionData {
+            attribute: WCA_ACCENT_POLICY,
+            data: (&mut policy as *mut AccentPolicy).cast(),
+            size: std::mem::size_of::<AccentPolicy>(),
+        };
+        f(hwnd, &mut data) == TRUE
+    }
+}
+
+//Devuelve el radio de esquina (sin escalar) con el que debe dibujarse el panel:
+//Windows recorta el desenfoque y solo admite 0, 4 u 8 px
+
+pub fn live_blur(hwnd: HWND, on: bool, radius: f32) -> f32 {
+    let on = set_accent(hwnd, on) && on;
+    let (pref, r) = match radius {
+        _ if !on => (DWMWCP_DONOTROUND, radius),
+        r if r < 2.0 => (DWMWCP_DONOTROUND, 0.0),
+        r if r < 6.0 => (DWMWCP_ROUNDSMALL, 4.0),
+        _ => (DWMWCP_ROUND, 8.0),
+    };
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, (&DWM_COLOR_NONE as *const u32).cast(), 4);
+        match DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&pref as *const _ as *const core::ffi::c_void).cast(), 4) {
+            Ok(()) => r,
+            Err(_) if on => 0.0,
+            Err(_) => radius,
+        }
+    }
+}
 
 //Superficie DIB para ventanas con transparencia por píxel
 

@@ -12,12 +12,14 @@ Organizador de escritorio para Windows, hecho en Rust. Agrupa programas, carpeta
   - *Referencia:* el archivo original queda donde está.
   - *Mover:* el archivo sale del escritorio y se guarda dentro del cajón. Al quitarlo, vuelve a su ubicación original.
 - **Apariencia personalizable:**
-  - Color de fondo, opacidad y desenfoque del fondo de pantalla.
+  - Color de fondo, opacidad y desenfoque. El cajón abierto deja ver, desenfocado y en vivo, lo que tenga detrás (ventanas incluidas).
   - Borde, redondeo de esquinas y color del texto.
   - Por defecto: oscurecido al 20 % con desenfoque leve.
 - **Iconos para cada cajón:** 20 prediseñados (juegos, documentos, fotos, videos, música…) o una imagen propia (PNG, JPG, ICO, WEBP, BMP). La imagen se reduce automáticamente para ahorrar recursos.
 - **Tamaños configurables:** ancho, alto, columnas, tamaño de celda e iconos. Por defecto usa los mismos tamaños que el escritorio de Windows.
 - **Orden:** manual (arrastrando dentro del cajón), por nombre, por tipo o por fecha de agregado.
+- **Siempre al día:** si mueves o renombras un elemento desde el Explorador, el cajón sigue su nueva ubicación. Si lo eliminas, desaparece del cajón.
+- **Icono propio por elemento:** clic derecho en un elemento → *Cambiar icono…*. Los accesos directos de Steam sin icono usan la imagen de la caché de Steam.
 - **Vive en la bandeja del sistema:**
   - Doble clic en el icono: abre la configuración.
   - Clic derecho: activar o desactivar, iniciar con Windows, bloquear posición, crear cajón y salir.
@@ -76,8 +78,8 @@ Todo se guarda en `%APPDATA%\Drawerful`:
 | `host.rs` | Proceso principal: bandeja, ventanas de los cajones, eventos y arrastrar y soltar |
 | `settings.rs` | Ventana de configuración (egui), se ejecuta como proceso aparte |
 | `canvas.rs` | Dibujo propio con antialiasing: formas, imágenes, texto y desenfoque |
-| `surface.rs` | Ventanas con transparencia por píxel (`UpdateLayeredWindow`) |
-| `wallpaper.rs` | Fondo de pantalla desenfocado y cacheado |
+| `surface.rs` | Ventanas con transparencia por píxel (`UpdateLayeredWindow`) y desenfoque en vivo |
+| `wallpaper.rs` | Fondo de pantalla desenfocado y cacheado (para los iconos de los cajones) |
 | `icons.rs` | Iconos y miniaturas del sistema, cargados en un hilo aparte |
 | `storage.rs` | Mover y restaurar archivos, importar iconos |
 | `config.rs` | Modelo de datos y guardado atómico |
